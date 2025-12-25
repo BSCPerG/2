@@ -1,0 +1,598 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Lumina Noel - Gesture Edition</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@400;700&family=Times+New+Roman&display=swap" rel="stylesheet">
+    
+    <style>
+        body {
+            margin: 0;
+            overflow: hidden;
+            background-color: #000502;
+            font-family: 'Cinzel', serif;
+            user-select: none;
+        }
+
+        #canvas-container {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            z-index: 1;
+        }
+
+        #ui-layer {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            z-index: 2;
+            pointer-events: none;
+            padding: 40px;
+            box-sizing: border-box;
+            display: flex;
+            flex-direction: column;
+            justify-content: space-between;
+        }
+
+        h1 {
+            color: #D4AF37;
+            font-size: 2rem;
+            text-transform: uppercase;
+            letter-spacing: 0.2em;
+            text-shadow: 0 0 20px rgba(212, 175, 55, 0.6);
+            margin: 0;
+        }
+
+        .status-panel {
+            font-family: 'Courier New', monospace;
+            color: rgba(212, 175, 55, 0.7);
+            font-size: 0.9rem;
+            text-align: left;
+            background: rgba(0, 0, 0, 0.4);
+            padding: 15px;
+            border-left: 2px solid #D4AF37;
+            backdrop-filter: blur(5px);
+            max-width: 300px;
+        }
+
+        .status-item {
+            margin-bottom: 5px;
+        }
+
+        .status-value {
+            color: #fff;
+            font-weight: bold;
+        }
+
+        .instructions {
+            position: absolute;
+            bottom: 40px;
+            width: 100%;
+            left: 0;
+            text-align: center;
+            color: rgba(255, 255, 255, 0.6);
+            font-family: 'Times New Roman', serif;
+            font-style: italic;
+        }
+
+        .highlight { color: #D4AF37; font-family: 'Cinzel', serif; margin: 0 10px; }
+
+        #loader {
+            position: fixed;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            background: #000502;
+            z-index: 999;
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+            align-items: center;
+            transition: opacity 0.8s ease-out;
+        }
+
+        .spinner {
+            width: 40px;
+            height: 40px;
+            border: 2px solid rgba(212, 175, 55, 0.1);
+            border-top: 2px solid #D4AF37;
+            border-radius: 50%;
+            animation: spin 1s linear infinite;
+            margin-bottom: 20px;
+        }
+
+        @keyframes spin { 0% { transform: rotate(0deg); } 100% { transform: rotate(360deg); } }
+
+        /* 调试用的视频窗口，默认隐藏，需要调试时可设为 display: block */
+        #video-input {
+            position: absolute;
+            bottom: 0;
+            right: 0;
+            width: 160px;
+            height: 120px;
+            object-fit: cover;
+            transform: scaleX(-1);
+            opacity: 0.1; /* 微微可见以确认摄像头在工作 */
+            z-index: 10;
+            pointer-events: none;
+            border: 1px solid #D4AF37;
+        }
+    </style>
+
+    <script type="importmap">
+        {
+            "imports": {
+                "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+                "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/",
+                "@mediapipe/tasks-vision": "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.9/+esm"
+            }
+        }
+    </script>
+</head>
+<body>
+
+    <div id="loader">
+        <div class="spinner"></div>
+        <div style="color:#D4AF37; letter-spacing: 0.2em;">INITIALIZING AI VISION...</div>
+    </div>
+
+    <div id="ui-layer">
+        <h1>Lumina Noel</h1>
+        
+        <div class="status-panel">
+            <div class="status-item">SYSTEM: <span id="sys-status" class="status-value">Loading...</span></div>
+            <div class="status-item">DETECTED: <span id="gesture-status" class="status-value" style="color: #ff4444">None</span></div>
+            <div class="status-item" style="font-size: 0.7em; margin-top:10px; opacity: 0.6">
+                Ensure good lighting.<br>Show hand completely.
+            </div>
+        </div>
+
+        <div class="instructions">
+            <span class="highlight">Fist (Tree)</span> • 
+            <span class="highlight">Open (Scatter)</span> • 
+            <span class="highlight">Pinch (Heart)</span> • 
+            <span class="highlight">V-Sign (Text)</span>
+        </div>
+    </div>
+
+    <div id="canvas-container"></div>
+    <video id="video-input" autoplay playsinline muted></video>
+
+    <script type="module">
+        import * as THREE from 'three';
+        import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+        import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+        import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+        import { FilesetResolver, HandLandmarker } from '@mediapipe/tasks-vision';
+
+        // --- 配置 ---
+        const CONFIG = {
+            particleCount: 16000,
+            colors: {
+                bg: 0x000502,
+                treeGreen: 0x0f4d22,
+                gold: 0xFFD700,
+                active: 0xFF4500 // 激活状态色
+            }
+        };
+
+        // --- 状态变量 ---
+        let state = {
+            gesture: "Fist", // 默认状态
+            lastGesture: "Fist",
+            handDetected: false,
+            modelLoaded: false,
+            handPos: new THREE.Vector3(0, 0, 0)
+        };
+
+        // UI 元素
+        const uiSysStatus = document.getElementById('sys-status');
+        const uiGestureStatus = document.getElementById('gesture-status');
+
+        // Three.js 变量
+        let scene, camera, renderer, composer, particles, geometry;
+        let positions, colors, sizes;
+        let initialPos, heartPos, textPos, scatterPos; // 各种形态的坐标数组
+        let clock = new THREE.Clock();
+        
+        // MediaPipe 变量
+        let handLandmarker;
+        let video;
+
+        // --- 1. 核心手势识别算法 (优化版) ---
+        function predictGesture(landmarks) {
+            const tips = [8, 12, 16, 20]; // 食指、中指、无名指、小指 指尖
+            const pips = [6, 10, 14, 18]; // 对应的近端指节(关节)
+            
+            // 辅助：判断手指是否伸直 (指尖到手腕距离 > 指关节到手腕距离)
+            // 使用向量长度比较
+            const wrist = landmarks[0];
+            const isFingerExtended = (tipIdx, pipIdx) => {
+                const dTip = Math.hypot(landmarks[tipIdx].x - wrist.x, landmarks[tipIdx].y - wrist.y);
+                const dPip = Math.hypot(landmarks[pipIdx].x - wrist.x, landmarks[pipIdx].y - wrist.y);
+                return dTip > dPip; // 如果指尖更远，视为伸直，否则弯曲
+            };
+
+            const indexExt = isFingerExtended(8, 6);
+            const middleExt = isFingerExtended(12, 10);
+            const ringExt = isFingerExtended(16, 14);
+            const pinkyExt = isFingerExtended(20, 18);
+            
+            // 拇指判断 (拇指较特殊，判断指尖是否远离掌心)
+            // 简单判断：拇指尖(4)到小指根部(17)的距离
+            const thumbTip = landmarks[4];
+            const indexBase = landmarks[5];
+            const thumbExt = Math.hypot(thumbTip.x - indexBase.x, thumbTip.y - indexBase.y) > 0.05;
+
+            // --- 判定逻辑 ---
+
+            // 1. 比心 / 捏合 (拇指和食指尖距离极近)
+            const pinchDist = Math.hypot(thumbTip.x - landmarks[8].x, thumbTip.y - landmarks[8].y);
+            if (pinchDist < 0.06) return "Heart";
+
+            // 2. 剪刀手 (食指中指伸直，无名指小指弯曲)
+            if (indexExt && middleExt && !ringExt && !pinkyExt) return "Victory";
+
+            // 3. 张开手掌 (所有手指伸直，或者至少4根)
+            if (indexExt && middleExt && ringExt && pinkyExt) return "Open";
+            
+            // 4. 握拳 (大部分手指弯曲)
+            if (!indexExt && !middleExt && !ringExt && !pinkyExt) return "Fist";
+
+            // 如果不确定的中间状态，保持上一个状态防止闪烁，或者归为 Fist
+            return state.lastGesture; 
+        }
+
+        // --- 2. Three.js 初始化 ---
+        function initThree() {
+            const container = document.getElementById('canvas-container');
+            scene = new THREE.Scene();
+            scene.background = new THREE.Color(CONFIG.colors.bg);
+            scene.fog = new THREE.FogExp2(CONFIG.colors.bg, 0.02);
+
+            camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.1, 1000);
+            camera.position.z = 35;
+            camera.position.y = 5;
+
+            renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: "high-performance" });
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+            container.appendChild(renderer.domElement);
+
+            // 辉光效果
+            const renderScene = new RenderPass(scene, camera);
+            const bloomPass = new UnrealBloomPass(new THREE.Vector2(window.innerWidth, window.innerHeight), 1.5, 0.5, 0.1);
+            composer = new EffectComposer(renderer);
+            composer.addPass(renderScene);
+            composer.addPass(bloomPass);
+
+            // 创建粒子
+            createParticles();
+            
+            // 监听窗口调整
+            window.addEventListener('resize', () => {
+                camera.aspect = window.innerWidth / window.innerHeight;
+                camera.updateProjectionMatrix();
+                renderer.setSize(window.innerWidth, window.innerHeight);
+                composer.setSize(window.innerWidth, window.innerHeight);
+            });
+        }
+
+        function createParticles() {
+            geometry = new THREE.BufferGeometry();
+            positions = new Float32Array(CONFIG.particleCount * 3);
+            colors = new Float32Array(CONFIG.particleCount * 3);
+            sizes = new Float32Array(CONFIG.particleCount);
+
+            // 预计算形状
+            initialPos = calcTree();
+            heartPos = calcHeart();
+            textPos = calcText();
+            scatterPos = calcScatter();
+
+            // 填充初始数据
+            for(let i=0; i<CONFIG.particleCount; i++) {
+                positions[i*3] = initialPos[i*3];
+                positions[i*3+1] = initialPos[i*3+1];
+                positions[i*3+2] = initialPos[i*3+2];
+                sizes[i] = Math.random();
+                
+                const c = new THREE.Color();
+                // 树的颜色分配
+                if (positions[i*3+1] < -8 && Math.abs(positions[i*3]) < 2) {
+                    c.setHex(0x3d2314); // 树干
+                } else {
+                    c.setHex(Math.random()>0.9 ? 0xffffff : CONFIG.colors.treeGreen);
+                }
+                colors[i*3] = c.r; colors[i*3+1] = c.g; colors[i*3+2] = c.b;
+            }
+
+            geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+            geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+            geometry.setAttribute('size', new THREE.BufferAttribute(sizes, 1));
+
+            // 材质
+            const material = new THREE.ShaderMaterial({
+                uniforms: { time: { value: 0 }, colorScale: { value: 1.0 } },
+                vertexShader: `
+                    attribute float size;
+                    attribute vec3 color;
+                    varying vec3 vColor;
+                    uniform float time;
+                    void main() {
+                        vColor = color;
+                        float blink = 1.0 + 0.5 * sin(time * 3.0 + position.x);
+                        vec4 mv = modelViewMatrix * vec4(position, 1.0);
+                        gl_PointSize = size * (250.0 / -mv.z) * blink;
+                        gl_Position = projectionMatrix * mv;
+                    }
+                `,
+                fragmentShader: `
+                    varying vec3 vColor;
+                    void main() {
+                        float d = distance(gl_PointCoord, vec2(0.5));
+                        if(d > 0.5) discard;
+                        float glow = 1.0 - d * 2.0;
+                        glow = pow(glow, 2.0);
+                        gl_FragColor = vec4(vColor, glow);
+                    }
+                `,
+                transparent: true,
+                depthWrite: false,
+                blending: THREE.AdditiveBlending
+            });
+
+            particles = new THREE.Points(geometry, material);
+            scene.add(particles);
+        }
+
+        // --- 形状计算 ---
+        function calcTree() {
+            const arr = new Float32Array(CONFIG.particleCount * 3);
+            for(let i=0; i<CONFIG.particleCount; i++) {
+                // 锥形
+                const y = (Math.random() * 30) - 15;
+                const relY = (y + 15) / 30; // 0..1
+                const r = (1 - relY) * 10 * Math.random();
+                const theta = Math.random() * Math.PI * 2;
+                arr[i*3] = r * Math.cos(theta);
+                arr[i*3+1] = y;
+                arr[i*3+2] = r * Math.sin(theta);
+            }
+            return arr;
+        }
+
+        function calcHeart() {
+            const arr = new Float32Array(CONFIG.particleCount * 3);
+            for(let i=0; i<CONFIG.particleCount; i++) {
+                const t = Math.random() * Math.PI * 2;
+                const s = 0.5 + Math.random() * 0.5; 
+                arr[i*3] = 16 * Math.pow(Math.sin(t),3) * s * 0.8;
+                arr[i*3+1] = (13*Math.cos(t) - 5*Math.cos(2*t) - 2*Math.cos(3*t) - Math.cos(4*t)) * s * 0.8;
+                arr[i*3+2] = (Math.random()-0.5)*5;
+            }
+            return arr;
+        }
+
+        function calcScatter() {
+            const arr = new Float32Array(CONFIG.particleCount * 3);
+            for(let i=0; i<CONFIG.particleCount; i++) {
+                const r = 10 + Math.random() * 30;
+                const theta = Math.random() * Math.PI * 2;
+                const phi = Math.random() * Math.PI;
+                arr[i*3] = r * Math.sin(phi) * Math.cos(theta);
+                arr[i*3+1] = r * Math.sin(phi) * Math.sin(theta);
+                arr[i*3+2] = r * Math.cos(phi);
+            }
+            return arr;
+        }
+
+        function calcText() {
+            // 用 Canvas 生成简易 Merry Xmas
+            const c = document.createElement('canvas');
+            c.width = 200; c.height = 100;
+            const ctx = c.getContext('2d');
+            ctx.fillStyle = '#000'; ctx.fillRect(0,0,200,100);
+            ctx.fillStyle = '#fff'; ctx.font = 'bold 30px serif';
+            ctx.textAlign='center'; 
+            ctx.fillText('MERRY', 100, 40);
+            ctx.fillText('XMAS', 100, 80);
+            
+            const data = ctx.getImageData(0,0,200,100).data;
+            const valid = [];
+            for(let y=0; y<100; y+=2) {
+                for(let x=0; x<200; x+=2) {
+                    if(data[(y*200+x)*4] > 128) {
+                        valid.push({x: (x/200 - 0.5)*30, y: -(y/100 - 0.5)*15, z:0});
+                    }
+                }
+            }
+            
+            const arr = new Float32Array(CONFIG.particleCount * 3);
+            for(let i=0; i<CONFIG.particleCount; i++) {
+                const p = valid[i % valid.length];
+                arr[i*3] = p.x + (Math.random()-0.5);
+                arr[i*3+1] = p.y + (Math.random()-0.5);
+                arr[i*3+2] = p.z + (Math.random()-0.5)*2;
+            }
+            return arr;
+        }
+
+        // --- 3. MediaPipe & 逻辑循环 ---
+        async function initMediaPipe() {
+            try {
+                uiSysStatus.innerText = "Load Vision Model...";
+                const vision = await FilesetResolver.forVisionTasks(
+                    "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.9/wasm"
+                );
+                
+                handLandmarker = await HandLandmarker.createFromOptions(vision, {
+                    baseOptions: {
+                        modelAssetPath: `https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task`,
+                        delegate: "GPU"
+                    },
+                    runningMode: "VIDEO",
+                    numHands: 1,
+                    minHandDetectionConfidence: 0.5,
+                    minHandPresenceConfidence: 0.5
+                });
+                
+                uiSysStatus.innerText = "Start Camera...";
+                startCamera();
+            } catch (e) {
+                uiSysStatus.innerText = "Error: " + e.message;
+                alert("Failed to load AI model. Please check console.");
+            }
+        }
+
+        async function startCamera() {
+            video = document.getElementById('video-input');
+            const constraints = { video: { facingMode: "user", width: { ideal: 640 }, height: { ideal: 480 } } };
+            
+            try {
+                const stream = await navigator.mediaDevices.getUserMedia(constraints);
+                video.srcObject = stream;
+                video.addEventListener("loadeddata", () => {
+                    state.modelLoaded = true;
+                    uiSysStatus.innerText = "System Active";
+                    uiSysStatus.style.color = "#00ff00";
+                    document.getElementById('loader').style.opacity = 0;
+                    setTimeout(() => document.getElementById('loader').remove(), 800);
+                });
+            } catch (err) {
+                uiSysStatus.innerText = "Camera Denied";
+                alert("Camera access is required for gesture control.");
+            }
+        }
+
+        // 动画循环
+        let lastVideoTime = -1;
+        function animate() {
+            requestAnimationFrame(animate);
+
+            const time = clock.getElapsedTime();
+            const delta = clock.getDelta(); // 虽然没直接用到，但Clock需要update
+
+            // 1. 视觉识别
+            if (state.modelLoaded && video && video.currentTime !== lastVideoTime) {
+                lastVideoTime = video.currentTime;
+                const results = handLandmarker.detect(video);
+
+                if (results.landmarks && results.landmarks.length > 0) {
+                    state.handDetected = true;
+                    const lm = results.landmarks[0]; // 只取第一只手
+                    
+                    // 获取手势
+                    const detected = predictGesture(lm);
+                    state.lastGesture = state.gesture;
+                    state.gesture = detected;
+
+                    // 获取位置 (用于引导粒子)
+                    // MediaPipe x: 0(left) -> 1(right). ThreeJS: -x -> +x
+                    // 视频被镜像了(CSS)，所以 landmarks x 需要反转对应
+                    const palmX = lm[9].x; 
+                    const palmY = lm[9].y;
+                    
+                    // 映射到 3D 空间范围 (大致 -20 到 20)
+                    state.handPos.set((0.5 - palmX) * 40, (0.5 - palmY) * 25, 5);
+
+                    // UI 更新
+                    uiGestureStatus.innerText = state.gesture.toUpperCase();
+                    uiGestureStatus.style.color = "#D4AF37";
+                } else {
+                    state.handDetected = false;
+                    uiGestureStatus.innerText = "Searching...";
+                    uiGestureStatus.style.color = "#666";
+                    state.gesture = "Fist"; // 丢失时默认回弹到树
+                }
+            }
+
+            // 2. 粒子更新
+            updateParticles(time);
+
+            // 3. 渲染
+            composer.render();
+        }
+
+        function updateParticles(time) {
+            if (!particles) return;
+
+            // 确定目标形状
+            let targetArr;
+            let currentIsTree = false;
+
+            switch(state.gesture) {
+                case "Heart": targetArr = heartPos; break;
+                case "Victory": targetArr = textPos; break;
+                case "Open": targetArr = scatterPos; break;
+                default: targetArr = initialPos; currentIsTree = true; break;
+            }
+
+            const pos = geometry.attributes.position.array;
+            const cols = geometry.attributes.color.array;
+            
+            // 混合速度
+            const lerpSpeed = 0.08;
+
+            for(let i=0; i<CONFIG.particleCount; i++) {
+                const ix = i*3;
+                
+                // 目标位置计算
+                let tx = targetArr[ix];
+                let ty = targetArr[ix+1];
+                let tz = targetArr[ix+2];
+
+                // 如果不是散开模式，粒子跟随手部轻微移动
+                if (state.gesture !== "Open" && state.handDetected) {
+                     tx += state.handPos.x * 0.5;
+                     ty += state.handPos.y * 0.5;
+                }
+
+                // 核心移动逻辑
+                pos[ix] += (tx - pos[ix]) * lerpSpeed;
+                pos[ix+1] += (ty - pos[ix+1]) * lerpSpeed;
+                pos[ix+2] += (tz - pos[ix+2]) * lerpSpeed;
+
+                // 简单的漂浮噪音
+                pos[ix] += Math.sin(time + i)*0.01;
+
+                // 颜色变化
+                // 如果是特殊形态，变金色/红色，如果是树，恢复绿色
+                let tr=0, tg=0, tb=0;
+                
+                if (state.gesture === "Heart") { tr=1; tg=0.1; tb=0.3; } // 红粉
+                else if (state.gesture === "Victory") { tr=1; tg=0.8; tb=0.1; } // 金
+                else if (state.gesture === "Open") { tr=0.8; tg=0.9; tb=1.0; } // 冰蓝白
+                else {
+                     // 恢复原本的绿色/树干色 logic (简化版：只变绿)
+                     tr=0.06; tg=0.3; tb=0.13;
+                }
+
+                // 只有当姿态改变时才积极混合颜色，否则保留一点随机性
+                if (!currentIsTree) {
+                    cols[ix] += (tr - cols[ix]) * 0.1;
+                    cols[ix+1] += (tg - cols[ix+1]) * 0.1;
+                    cols[ix+2] += (tb - cols[ix+2]) * 0.1;
+                }
+            }
+            
+            geometry.attributes.position.needsUpdate = true;
+            geometry.attributes.color.needsUpdate = true;
+            particles.material.uniforms.time.value = time;
+        }
+
+        // 启动
+        initThree();
+        initMediaPipe();
+
+    </script>
+</body>
+</html>
